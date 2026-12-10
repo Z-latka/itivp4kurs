@@ -79,16 +79,17 @@ router.post("/", async (req, res, next) => {
   try {
     const date = req.body.date || new Date().toISOString().slice(0, 10);
     const mood = Number(req.body.mood);
-    if (!DATE_RE.test(date)) {
+    const parsedDate = typeof date === "string" && DATE_RE.test(date) ? new Date(date) : null;
+    if (!parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
       return res.status(400).json({ message: "Дата должна быть в формате ГГГГ-ММ-ДД" });
     }
     if (!Number.isInteger(mood) || mood < 1 || mood > 5) {
       return res.status(400).json({ message: "Настроение — число от 1 до 5" });
     }
     const feelings = [].concat(req.body.feelings || []).filter((f) => FEELINGS.includes(f));
-    const note = (req.body.note || "").trim();
+    const note = typeof req.body.note === "string" ? req.body.note.trim() : "";
 
-    const updated = await User.updateOne(
+    const updateExisting = () => User.updateOne(
       { _id: req.user.id, "moods.date": date },
       {
         $set: {
@@ -100,19 +101,26 @@ router.post("/", async (req, res, next) => {
       { runValidators: true },
     );
 
+    const updated = await updateExisting();
+    let created = false;
     if (updated.matchedCount === 0) {
-      await User.updateOne(
-        { _id: req.user.id },
+      const inserted = await User.updateOne(
+        { _id: req.user.id, "moods.date": { $ne: date } },
         { $push: { moods: { date, mood, feelings, note } } },
         { runValidators: true },
       );
+      created = inserted.modifiedCount === 1;
+      if (!created) await updateExisting();
     }
 
     const user = await User.findOne(
       { _id: req.user.id },
       { moods: { $elemMatch: { date } } },
     );
-    res.status(updated.matchedCount === 0 ? 201 : 200).json(user.moods[0]);
+    if (!user?.moods.length) {
+      return res.status(409).json({ message: "Отметка изменилась во время сохранения. Повторите попытку." });
+    }
+    res.status(created ? 201 : 200).json(user.moods[0]);
   } catch (err) {
     next(err);
   }

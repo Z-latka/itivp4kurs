@@ -29,6 +29,11 @@ const notifyRole = (role, payload) => {
 
 const emitToQuestion = (questionId, event, payload) => {
   if (ioRef) ioRef.to(roomOf(questionId)).emit(event, payload);
+  if (ioRef && event === "chat:deleted") ioRef.in(roomOf(questionId)).socketsLeave(roomOf(questionId));
+};
+
+const refreshQuestionQueue = () => {
+  if (ioRef) ioRef.to("role:psychologist").emit("questions:changed");
 };
 
 const initSocket = (io) => {
@@ -75,7 +80,9 @@ const initSocket = (io) => {
         socket.data.joins.set(questionId, seq);
         const question = await Question.findById(questionId);
         if (socket.data.joins.get(questionId) !== seq) return ack({ ok: false, message: "Запрос устарел" });
-        if (!question || !question.canAccess(user)) return ack({ ok: false, message: "Обращение не найдено" });
+        if (!question || !question.canParticipate(user)) {
+          return ack({ ok: false, message: "Чат доступен автору и назначенному психологу" });
+        }
         if (!socket.rooms.has(roomOf(questionId))) {
           socket.join(roomOf(questionId));
           socket.to(roomOf(questionId)).emit("chat:presence", { questionId, name: user.name, role: user.role, online: true });
@@ -109,31 +116,22 @@ const initSocket = (io) => {
         if (socket.data.sent.length >= RATE_LIMIT) {
           return ack({ ok: false, message: "Слишком много сообщений, подождите несколько секунд" });
         }
-        const clean = String(text || "").trim();
+        const clean = typeof text === "string" ? text.trim() : "";
         if (!clean) return ack({ ok: false, message: "Сообщение не может быть пустым" });
         if (clean.length > MAX_TEXT) return ack({ ok: false, message: `Сообщение длиннее ${MAX_TEXT} символов` });
 
         const question = await Question.findById(questionId);
-        if (!question || !question.canAccess(user)) return ack({ ok: false, message: "Обращение не найдено" });
+        if (!question || !question.canParticipate(user)) return ack({ ok: false, message: "Обращение недоступно" });
         if (question.status === "closed") return ack({ ok: false, message: "Обращение закрыто" });
 
         const fromPsychologist = user.role === "psychologist";
-        const filter = { _id: question._id };
-        const update = {
-          $push: { messages: { authorRole: fromPsychologist ? "psychologist" : "user", text: clean } },
-          $set: { status: fromPsychologist ? "answered" : "open" },
-        };
-        if (fromPsychologist) {
-          filter.psychologist = { $in: [null, user.id] };
-          update.$set.psychologist = user.id;
-        }
-        const updated = await Question.findOneAndUpdate(filter, update, { returnDocument: "after", runValidators: true });
-        if (!updated) return ack({ ok: false, message: "Обращение уже взял другой специалист" });
+        const updated = await question.appendMessage(user, clean);
+        if (!updated) return ack({ ok: false, message: "Обращение закрыто или больше недоступно" });
 
         socket.data.sent.push(now);
         const message = updated.messages.at(-1).toJSON();
         io.to(roomOf(questionId)).emit("chat:message", { questionId, message, status: updated.status });
-        ack({ ok: true, message });
+        ack({ ok: true, message, status: updated.status });
 
         const notice = {
           type: "message",
@@ -167,4 +165,4 @@ const initSocket = (io) => {
   });
 };
 
-module.exports = { initSocket, notifyUser, notifyRole, emitToQuestion, onlineStats };
+module.exports = { initSocket, notifyUser, notifyRole, emitToQuestion, refreshQuestionQueue, onlineStats };

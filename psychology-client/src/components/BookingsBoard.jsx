@@ -6,6 +6,10 @@ import { Badge, EmptyState, Loader } from "./ui";
 import { BOOKING_STATUS, FORMATS, formatTime } from "../labels";
 
 const bid = (b) => b.id || b._id;
+const NEXT_STATUS = {
+  pending: ["confirmed", "cancelled"],
+  confirmed: ["completed", "cancelled"],
+};
 
 const dayKey = (d) => new Date(d).toDateString();
 const dayTitle = (d) => {
@@ -127,11 +131,13 @@ export default function BookingsBoard({ showPsychologist = false }) {
                         Подтвердить
                       </button>
                     )}
-                    <select value={b.status} onChange={(e) => changeStatus(b, e.target.value)} aria-label="Изменить статус">
-                      {Object.entries(BOOKING_STATUS).map(([value, s]) => (
-                        <option key={value} value={value}>{s.label}</option>
-                      ))}
-                    </select>
+                    {NEXT_STATUS[b.status] && (
+                      <select value={b.status} onChange={(e) => changeStatus(b, e.target.value)} aria-label="Изменить статус">
+                        {[b.status, ...NEXT_STATUS[b.status]].map((value) => (
+                          <option key={value} value={value}>{BOOKING_STATUS[value].label}</option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 </li>
               );

@@ -177,8 +177,10 @@ npm install
 npm run dev               # http://localhost:5173
 ```
 
-URL API задаётся в `psychology-client/.env`: `VITE_API_URL=http://localhost:3000/api`.
-Адрес Socket.IO берётся из него же (без `/api`) или задаётся отдельно: `VITE_SOCKET_URL=http://localhost:3000`.
+В режиме разработки Vite пересылает `/api` и `/socket.io` на `http://127.0.0.1:3000`.
+Если сервер запущен на другом порту, в `psychology-client/.env` укажите
+`API_PROXY_TARGET=http://127.0.0.1:5000`. Для отдельного размещения клиента
+адреса задаются при сборке в `VITE_API_URL` и `VITE_SOCKET_URL`.
 
 ### Демо-аккаунты (создаёт `npm run seed`)
 

@@ -13,6 +13,7 @@ import {
   assignQuestion,
   closeQuestion,
   createQuestion,
+  deleteQuestion,
   errorMessage,
   fetchMyQuestions,
   fetchQuestion,
@@ -45,7 +46,7 @@ function Intro() {
         </div>
         <div className="card card-soft feature">
           <div className="icon-tile"><Clock size={22} /></div>
-          <h3>Ответ в течение суток</h3>
+          <h3>Ответ в переписке</h3>
           <p>Ответ появится в этом разделе, можно задавать уточняющие вопросы.</p>
         </div>
         <div className="card card-soft feature">
@@ -120,7 +121,7 @@ function QuestionsList() {
     setSending(true);
     try {
       const { data } = await createQuestion(form);
-      toast("Вопрос отправлен психологу");
+      toast("Обращение добавлено в очередь");
       navigate(`ask/${qid(data)}`);
     } catch (err) {
       toast(errorMessage(err, "Не удалось отправить вопрос"), "error");
@@ -133,7 +134,7 @@ function QuestionsList() {
       <PageHeader
         eyebrow="Анонимный вопрос"
         title="Вопрос психологу"
-        subtitle="Специалист видит только ваш псевдоним. Обычно отвечаем в течение суток."
+        subtitle="После отправки обращение появится в очереди психологов. Ответ будет в этом разделе."
       />
       {error && <div className="alert alert-error">{error}</div>}
 
@@ -195,7 +196,7 @@ function appendMessage(question, message, status) {
   const exists = question.messages.some((m) => msgId(m) === msgId(message));
   return {
     ...question,
-    status: status || question.status,
+    status: question.status === "closed" ? "closed" : status || question.status,
     messages: exists ? question.messages : [...question.messages, message],
   };
 }
@@ -209,18 +210,30 @@ function Thread({ id }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [actionPending, setActionPending] = useState(false);
   const [present, setPresent] = useState([]);
   const [typing, setTyping] = useState(null);
   const endRef = useRef(null);
   const typingTimer = useRef(null);
   const typingSent = useRef(false);
   const count = question?.messages.length;
+  const canJoin = Boolean(question && (
+    String(question.userId) === String(user.id) || question.psychologist?.id === user.id
+  ));
+  const backTo = isPsychologist ? "work?tab=questions" : "ask";
 
   const load = useCallback(
     () =>
       fetchQuestion(id)
-        .then(({ data }) => setQuestion(data))
-        .catch((err) => setError(errorMessage(err, "Обращение не найдено"))),
+        .then(({ data }) => {
+          setQuestion(data);
+          setError(null);
+        })
+        .catch((err) => {
+          if (err.response?.status === 404) setQuestion(null);
+          setError(errorMessage(err, "Обращение не найдено"));
+        }),
     [id],
   );
 
@@ -229,15 +242,15 @@ function Thread({ id }) {
   }, [load]);
 
   useEffect(() => {
-    if (connected) return undefined;
+    if (connected && canJoin) return undefined;
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") load();
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [connected, load]);
+  }, [connected, canJoin, load]);
 
   useEffect(() => {
-    if (!socket || !connected) return undefined;
+    if (!socket || !connected || !canJoin) return undefined;
     socket.emit("question:join", id, (res) => {
       if (res?.ok) setPresent(res.present);
     });
@@ -247,7 +260,7 @@ function Thread({ id }) {
       setPresent([]);
       setTyping(null);
     };
-  }, [socket, connected, id, load]);
+  }, [socket, connected, id, load, canJoin]);
 
   useSocketEvent("chat:message", ({ questionId, message, status }) => {
     if (questionId !== id) return;
@@ -289,6 +302,12 @@ function Thread({ id }) {
     if (questionId === id) setQuestion((q) => (q ? { ...q, status: "closed" } : q));
   });
 
+  useSocketEvent("chat:deleted", ({ questionId }) => {
+    if (questionId !== id) return;
+    toast("Обращение удалено", "info");
+    navigate(backTo);
+  });
+
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "nearest" });
   }, [count, typing]);
@@ -304,7 +323,7 @@ function Thread({ id }) {
   if (error && !question) {
     return (
       <section className="page">
-        <a href="#/ask" className="back-link"><ArrowLeft size={16} /> К обращениям</a>
+        <a href={`#/${backTo}`} className="back-link"><ArrowLeft size={16} /> К обращениям</a>
         <div className="alert alert-error">{error}</div>
       </section>
     );
@@ -325,12 +344,16 @@ function Thread({ id }) {
   };
 
   const handleTake = async () => {
+    setActionPending(true);
     try {
       await assignQuestion(id);
       toast("Обращение закреплено за вами");
       await load();
     } catch (err) {
       toast(errorMessage(err), "error");
+      await load();
+    } finally {
+      setActionPending(false);
     }
   };
 
@@ -354,7 +377,7 @@ function Thread({ id }) {
         if (err) return toast("Сервер не ответил, попробуйте ещё раз", "error");
         if (!res.ok) return toast(res.message, "error");
         setText("");
-        setQuestion((q) => appendMessage(q, res.message));
+        setQuestion((q) => appendMessage(q, res.message, res.status));
       });
       return;
     }
@@ -371,16 +394,29 @@ function Thread({ id }) {
 
   const handleClose = async () => {
     setConfirmClose(false);
+    setActionPending(true);
     try {
       await closeQuestion(id);
-      setQuestion({ ...question, status: "closed" });
+      setQuestion((q) => q && { ...q, status: "closed" });
       toast("Обращение закрыто");
     } catch (err) {
       toast(errorMessage(err), "error");
+    } finally {
+      setActionPending(false);
     }
   };
 
-  const backTo = asPsychologist ? "work?tab=questions" : "ask";
+  const handleDelete = async () => {
+    setConfirmDelete(false);
+    setActionPending(true);
+    try {
+      await deleteQuestion(id);
+      navigate(backTo);
+    } catch (err) {
+      toast(errorMessage(err, "Не удалось удалить обращение"), "error");
+      setActionPending(false);
+    }
+  };
   const counterpartLabel = asPsychologist ? "Клиент" : "Психолог";
 
   return (
@@ -405,7 +441,7 @@ function Thread({ id }) {
               {!asPsychologist &&
                 (question.psychologist
                   ? ` · Отвечает: ${question.psychologist.fullName}`
-                  : " · Ждёт свободного специалиста")}
+                  : question.status !== "closed" && " · В очереди")}
             </span>
           </div>
           <Badge color={status.color}>{status.label}</Badge>
@@ -433,7 +469,9 @@ function Thread({ id }) {
             );
           })}
           {!asPsychologist && question.status === "open" && !typing && (
-            <p className="muted small center">Психолог ответит в течение суток — ответ появится здесь сразу, без обновления страницы.</p>
+            <p className="muted small center">{unassigned
+              ? "Обращение в очереди. Здесь появится имя психолога, когда он возьмёт его в работу."
+              : "Психолог получил обращение. Ответ появится в этой переписке."}</p>
           )}
           <div ref={endRef} />
         </div>
@@ -465,7 +503,7 @@ function Thread({ id }) {
         {asPsychologist && unassigned && question.status !== "closed" && (
           <div className="alert alert-info" style={{ alignItems: "center" }}>
             <span>Обращение в общей очереди. Возьмите его, чтобы вести переписку — после этого его увидите только вы.</span>
-            <button className="btn btn-primary btn-sm" style={{ marginLeft: "auto" }} onClick={handleTake}>
+            <button className="btn btn-primary btn-sm" style={{ marginLeft: "auto" }} onClick={handleTake} disabled={actionPending}>
               Взять в работу
             </button>
           </div>
@@ -474,11 +512,11 @@ function Thread({ id }) {
         {question.status === "closed" ? (
           <div className="composer">
             <p className="muted mb-0">
-              Обращение закрыто. Если появятся новые вопросы —{" "}
-              <a href="#/ask">создайте новое</a>.
+              Обращение закрыто. {isOwner && <a href="#/ask">Создать новое обращение</a>}
             </p>
+            {isOwner && <button type="button" className="btn btn-ghost btn-sm" disabled={actionPending} onClick={() => setConfirmDelete(true)}>Удалить обращение</button>}
           </div>
-        ) : (
+        ) : !(asPsychologist && unassigned) && (
           <form className="composer" onSubmit={handleSend}>
             <textarea
               rows={3}
@@ -493,7 +531,7 @@ function Thread({ id }) {
               aria-label="Сообщение"
             />
             <div className="row-between">
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmClose(true)}>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={actionPending || sending} onClick={() => setConfirmClose(true)}>
                 Закрыть обращение
               </button>
               <div className="row">
@@ -513,6 +551,15 @@ function Thread({ id }) {
         confirmLabel="Закрыть"
         onConfirm={handleClose}
         onCancel={() => setConfirmClose(false)}
+      />
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Удалить обращение?"
+        text="Вся переписка будет удалена."
+        confirmLabel="Удалить"
+        danger
+        onConfirm={handleDelete}
+        onCancel={() => setConfirmDelete(false)}
       />
     </section>
   );

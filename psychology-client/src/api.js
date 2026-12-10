@@ -1,6 +1,7 @@
 import axios from "axios";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3000/api";
+export const API_URL =
+  import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "/api" : "http://localhost:3000/api");
 
 const api = axios.create({
   baseURL: API_URL,
@@ -99,6 +100,8 @@ export const sendMessage = (id, text) =>
   api.post(`/questions/${id}/messages`, { text });
 
 export const closeQuestion = (id) => api.patch(`/questions/${id}/close`);
+
+export const deleteQuestion = (id) => api.delete(`/questions/${id}`);
 
 export const fetchStats = () => api.get("/stats");
 

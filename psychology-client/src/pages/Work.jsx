@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CalendarDays, Hand, IdCard, Inbox, LayoutList, MessageCircle } from "lucide-react";
 import {
   assignQuestion,
@@ -10,6 +10,7 @@ import {
 import { navigate } from "../router";
 import { useAuth } from "../auth/context";
 import { useToast } from "../toast/context";
+import { useSocket, useSocketEvent } from "../socket/context";
 import BookingsBoard from "../components/BookingsBoard";
 import ConsultationsPage from "../components/ConsultationList";
 import { EmptyState, Loader, PageHeader } from "../components/ui";
@@ -24,22 +25,37 @@ const TABS = {
 
 function QuestionsTab({ onChange }) {
   const toast = useToast();
+  const { connected } = useSocket();
   const [scope, setScope] = useState("queue");
   const [questions, setQuestions] = useState(null);
+  const request = useRef(0);
 
-  const load = useCallback(
-    () =>
-      fetchStaffQuestions(scope)
-        .then(({ data }) => setQuestions(data))
-        .catch((err) => toast(errorMessage(err), "error")),
-    [scope, toast],
-  );
+  const load = useCallback(() => {
+    const current = ++request.current;
+    return fetchStaffQuestions(scope)
+      .then(({ data }) => {
+        if (current === request.current) setQuestions(data);
+      })
+      .catch((err) => {
+        if (current === request.current) toast(errorMessage(err), "error");
+      });
+  }, [scope, toast]);
 
   useEffect(() => {
     load();
-  }, [load]);
+    const timer = !connected && setInterval(() => {
+      if (document.visibilityState === "visible") load();
+    }, 15000);
+    return () => {
+      clearInterval(timer);
+      request.current += 1;
+    };
+  }, [load, connected]);
+
+  useSocketEvent("questions:changed", load);
 
   const switchScope = (next) => {
+    if (next === scope) return;
     setQuestions(null);
     setScope(next);
   };

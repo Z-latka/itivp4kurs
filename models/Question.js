@@ -36,7 +36,27 @@ questionSchema.methods.isOwnedBy = function isOwnedBy(id) {
 questionSchema.methods.canAccess = function canAccess(user) {
   if (this.isOwnedBy(user.id)) return true;
   if (user.role !== "psychologist") return false;
-  return !this.psychologist || refId(this.psychologist) === String(user.id);
+  return this.psychologist
+    ? this.psychologistId === String(user.id)
+    : this.status !== "closed";
+};
+
+questionSchema.methods.canParticipate = function canParticipate(user) {
+  return this.isOwnedBy(user.id) ||
+    (user.role === "psychologist" && this.psychologistId === String(user.id));
+};
+
+questionSchema.methods.appendMessage = function appendMessage(user, text) {
+  const fromPsychologist = user.role === "psychologist";
+  const participant = fromPsychologist ? { psychologist: user.id } : { user: user.id };
+  return this.constructor.findOneAndUpdate(
+    { _id: this._id, status: { $ne: "closed" }, ...participant },
+    {
+      $push: { messages: { authorRole: fromPsychologist ? "psychologist" : "user", text } },
+      $set: { status: fromPsychologist ? "answered" : "open" },
+    },
+    { returnDocument: "after", runValidators: true },
+  );
 };
 
 module.exports = mongoose.model("Question", questionSchema);

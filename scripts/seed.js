@@ -180,6 +180,14 @@ const atHour = (daysAhead, hour) => {
 };
 
 const run = async () => {
+  const hosted = process.env.MONGO_DB === "mindcare_demo";
+  const passwords = new Map(ACCOUNTS.map(({ key, password }) => [
+    key,
+    hosted ? process.env[`DEMO_PASSWORD_${key.toUpperCase()}`] : password,
+  ]));
+  if (hosted && [...passwords.values()].some((password) => !password || password.length < 16)) {
+    throw new Error("Для облачной демонстрации задайте DEMO_PASSWORD_* длиной от 16 символов");
+  }
   await connectDB();
 
   if (process.argv.includes("--reset")) {
@@ -201,11 +209,11 @@ const run = async () => {
 
   const users = {};
   for (const account of ACCOUNTS) {
-    const { key, password, ...data } = account;
+    const { key, password: _password, ...data } = account;
     if (data.specialist) data.profile = { nickname: data.specialist.fullName };
     users[key] = await User.findOneAndUpdate(
       { email: account.email },
-      { $setOnInsert: { ...data, passwordHash: await bcrypt.hash(password, 10) } },
+      { $setOnInsert: { ...data, passwordHash: await bcrypt.hash(passwords.get(key), 10) } },
       { upsert: true, returnDocument: "after" },
     );
   }
@@ -308,7 +316,7 @@ const run = async () => {
     console.log("Каталог уже заполнен — пропускаю (используйте --reset для пересоздания)");
   }
 
-  console.log("Готово. Учётные записи (пароли — в README):");
+  console.log(hosted ? "Готово. Облачные демо-аккаунты:" : "Готово. Учётные записи (пароли — в README):");
   ACCOUNTS.forEach((a) => console.log(`  ${a.role.padEnd(12)} ${a.email}`));
 };
 

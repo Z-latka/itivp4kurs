@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router();
 const { Question } = require("../models");
 const { authenticateToken, isPsychologist } = require("../middleware/auth");
-const { notifyUser, notifyRole, emitToQuestion } = require("../socket");
+const { notifyUser, notifyRole, emitToQuestion, refreshQuestionQueue } = require("../socket");
 
 router.use(authenticateToken);
 
@@ -34,8 +34,8 @@ router.post("/", async (req, res, next) => {
     if (req.user.role !== "user") {
       return res.status(403).json({ message: "Обращения создают только клиенты" });
     }
-    const topic = (req.body.topic || "").trim();
-    const text = (req.body.text || "").trim();
+    const topic = typeof req.body?.topic === "string" ? req.body.topic.trim() : "";
+    const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
     if (!topic || !text) {
       return res
         .status(400)
@@ -49,9 +49,10 @@ router.post("/", async (req, res, next) => {
     notifyRole("psychologist", {
       type: "question",
       title: "Новый вопрос в общей очереди",
-      text: topic,
+      text: "Откройте очередь, чтобы посмотреть обращение.",
       link: "work?tab=questions",
     });
+    refreshQuestionQueue();
     res.status(201).json(question);
   } catch (err) {
     next(err);
@@ -93,16 +94,17 @@ router.post("/:id/assign", isPsychologist, async (req, res, next) => {
   try {
     const question = await withPeople(
       Question.findOneAndUpdate(
-        { _id: req.params.id, psychologist: null },
+        { _id: req.params.id, psychologist: null, status: { $ne: "closed" } },
         { psychologist: req.user.id },
         { returnDocument: "after" },
       ),
     );
     if (!question) {
-      return res.status(409).json({ message: "Обращение уже взял другой специалист" });
+      return res.status(409).json({ message: "Обращение уже взято в работу или закрыто" });
     }
     const json = serialize(question);
     emitToQuestion(question.id, "chat:assigned", { questionId: question.id, psychologist: json.psychologist });
+    refreshQuestionQueue();
     notifyUser(question.userId, {
       type: "question",
       title: "Психолог взял ваше обращение",
@@ -119,31 +121,21 @@ router.post("/:id/messages", async (req, res, next) => {
   try {
     const question = await loadAccessible(req, res);
     if (!question) return;
+    if (!question.canParticipate(req.user)) {
+      return res.status(403).json({ message: "Сначала возьмите обращение в работу" });
+    }
     if (question.status === "closed") {
       return res.status(400).json({ message: "Обращение закрыто" });
     }
-    const text = (req.body.text || "").trim();
+    const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
     if (!text) {
       return res.status(400).json({ message: "Сообщение не может быть пустым" });
     }
     const fromPsychologist = req.user.role === "psychologist";
 
-    const filter = { _id: question._id };
-    const update = {
-      $push: { messages: { authorRole: fromPsychologist ? "psychologist" : "user", text } },
-      $set: { status: fromPsychologist ? "answered" : "open" },
-    };
-    if (fromPsychologist) {
-      filter.psychologist = { $in: [null, req.user.id] };
-      update.$set.psychologist = req.user.id;
-    }
-
-    const updated = await Question.findOneAndUpdate(filter, update, {
-      returnDocument: "after",
-      runValidators: true,
-    });
+    const updated = await question.appendMessage(req.user, text);
     if (!updated) {
-      return res.status(409).json({ message: "Обращение уже взял другой специалист" });
+      return res.status(409).json({ message: "Обращение закрыто или больше недоступно" });
     }
     const message = updated.messages.at(-1).toJSON();
     emitToQuestion(updated.id, "chat:message", { questionId: updated.id, message, status: updated.status });
@@ -165,10 +157,19 @@ router.patch("/:id/close", async (req, res, next) => {
   try {
     const question = await loadAccessible(req, res);
     if (!question) return;
-    question.status = "closed";
-    await question.save();
+    if (!question.canParticipate(req.user)) {
+      return res.status(403).json({ message: "Сначала возьмите обращение в работу" });
+    }
+    if (question.status === "closed") return res.json(serialize(question));
+    const updated = await withPeople(Question.findOneAndUpdate(
+      { _id: question._id, status: { $ne: "closed" } },
+      { status: "closed" },
+      { returnDocument: "after" },
+    ));
+    if (!updated) return res.status(409).json({ message: "Обращение уже закрыто или удалено" });
     emitToQuestion(question.id, "chat:closed", { questionId: question.id });
-    res.json(serialize(question));
+    refreshQuestionQueue();
+    res.json(serialize(updated));
   } catch (err) {
     next(err);
   }
@@ -182,6 +183,9 @@ router.delete("/:id", async (req, res, next) => {
       return res.status(403).json({ message: "Удалить обращение может только его автор" });
     }
     const deleted = await Question.findByIdAndDelete(question._id);
+    if (!deleted) return res.status(404).json({ message: "Обращение не найдено" });
+    emitToQuestion(question.id, "chat:deleted", { questionId: question.id });
+    refreshQuestionQueue();
     res.json({ message: "Обращение удалено", question: deleted });
   } catch (err) {
     next(err);

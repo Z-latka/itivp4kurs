@@ -4,7 +4,11 @@ const { Booking, Consultation } = require("../models");
 const { authenticateToken, isStaff } = require("../middleware/auth");
 const { notifyUser } = require("../socket");
 
-const STATUSES = ["pending", "confirmed", "completed", "cancelled"];
+const STATUS_FROM = {
+  confirmed: ["pending"],
+  completed: ["confirmed"],
+  cancelled: ["pending", "confirmed"],
+};
 
 const STATUS_TITLES = {
   pending: "Запись ожидает подтверждения",
@@ -134,8 +138,13 @@ router.patch("/:id/cancel", async (req, res, next) => {
         .status(400)
         .json({ message: "Завершённую консультацию нельзя отменить" });
     }
-    booking.status = "cancelled";
-    await booking.save();
+    if (booking.status === "cancelled") return res.json(booking);
+    const cancelled = await Booking.findOneAndUpdate(
+      { _id: booking._id, status: { $in: STATUS_FROM.cancelled } },
+      { status: "cancelled" },
+      { returnDocument: "after" },
+    );
+    if (!cancelled) return res.status(409).json({ message: "Статус записи уже изменился" });
     if (String(booking.user) === req.user.id && booking.psychologist) {
       notifyUser(String(booking.psychologist), {
         type: "booking",
@@ -151,7 +160,7 @@ router.patch("/:id/cancel", async (req, res, next) => {
         link: "profile?tab=bookings",
       });
     }
-    res.json(booking);
+    res.json(cancelled);
   } catch (err) {
     next(err);
   }
@@ -174,16 +183,19 @@ router.get("/", isStaff, async (req, res, next) => {
 router.patch("/:id/status", isStaff, async (req, res, next) => {
   try {
     const { status } = req.body;
-    if (!STATUSES.includes(status)) {
+    if (!Object.hasOwn(STATUS_FROM, status)) {
       return res.status(400).json({ message: "Недопустимый статус" });
     }
     const booking = await Booking.findOneAndUpdate(
-      { _id: req.params.id, ...staffFilter(req) },
+      { _id: req.params.id, ...staffFilter(req), status: { $in: STATUS_FROM[status] } },
       { status },
       { returnDocument: "after" },
     );
     if (!booking) {
-      return res.status(404).json({ message: "Запись не найдена" });
+      const current = await Booking.findOne({ _id: req.params.id, ...staffFilter(req) });
+      if (!current) return res.status(404).json({ message: "Запись не найдена" });
+      if (current.status === status) return res.json(current);
+      return res.status(409).json({ message: "Этот переход между статусами недоступен" });
     }
     notifyUser(String(booking.user), {
       type: "booking",

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { io } from "socket.io-client";
+import { API_URL } from "../api";
 import { SocketContext } from "./context";
 import { useAuth } from "../auth/context";
 import { useToast } from "../toast/context";
 import { navigate } from "../router";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3000/api";
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || API_URL.replace(/\/api\/?$/, "");
 
 export default function SocketProvider({ children }) {
@@ -19,7 +19,10 @@ export default function SocketProvider({ children }) {
     const token = localStorage.getItem("token");
     if (!userId || !token) return undefined;
 
-    const client = io(SOCKET_URL, { auth: { token }, transports: ["websocket", "polling"] });
+    const client = io(SOCKET_URL || undefined, {
+      auth: { token },
+      transports: ["websocket", "polling"],
+    });
     let wasConnected = false;
 
     client.on("connect", () => {
