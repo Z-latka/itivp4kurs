@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     buildCommand: npm ci --omit=dev && npm ci --prefix psychology-client --include=dev && npm run build --prefix psychology-client
-    startCommand: npm start
+    startCommand: npm run seed && npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
@@ -23,3 +23,15 @@ services:
         value: mindcare_demo
       - key: MONGO_URI
         sync: false
+      - key: DEMO_PASSWORD_ADMIN
+        generateValue: true
+      - key: DEMO_PASSWORD_DEMO
+        generateValue: true
+      - key: DEMO_PASSWORD_MARIA
+        generateValue: true
+      - key: DEMO_PASSWORD_ANNA
+        generateValue: true
+      - key: DEMO_PASSWORD_IGOR
+        generateValue: true
+      - key: DEMO_PASSWORD_OLGA
+        generateValue: true

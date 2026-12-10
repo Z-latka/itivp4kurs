@@ -190,7 +190,16 @@ const run = async () => {
   }
   await connectDB();
 
-  if (process.argv.includes("--reset")) {
+  const reset = process.argv.includes("--reset");
+  if (hosted && !reset) {
+    const [accountCount, consultation] = await Promise.all([
+      User.countDocuments({ email: { $in: ACCOUNTS.map(({ email }) => email) } }),
+      Consultation.exists({}),
+    ]);
+    if (accountCount === ACCOUNTS.length && consultation) return;
+  }
+
+  if (reset) {
     await Promise.all([
       User.deleteMany({}),
       Consultation.deleteMany({}),
